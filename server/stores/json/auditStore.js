@@ -89,10 +89,8 @@ export function parseBrowser(ua = '') {
   return 'Unknown';
 }
 
-/** Get client IP from request, respecting X-Forwarded-For */
-export function getClientIp(req) {
-  return req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || 'unknown';
-}
+/** Get client IP — X-Forwarded-For only when TRUST_PROXY is set. */
+export { getClientIp } from '../../security/clientIp.js';
 
 /** Append one audit event */
 export function appendAudit(entry) {

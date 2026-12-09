@@ -16,13 +16,18 @@ import helmet from 'helmet';
 import dotenv from 'dotenv';
 import { TestManager } from './testManager.js';
 import { apiRouter } from './routes/api.js';
-import { verifyToken } from './middleware/auth.js';
-import { findById } from './userStore.js';
+import { findById, getAllUsers } from './userStore.js';
 import { getGlobalLoginBan } from './accessControlStore.js';
 import { initStorage, useMysqlStorage, pingPool, closePool } from './db/index.js';
 import { wsRoutine, wsWarn, wsError } from '../utils/wsLog.js';
 import { logger } from '../utils/logger.js';
 import { getK6Info } from './k6Info.js';
+import { consumeWsTicket } from './security/wsTicketStore.js';
+import { getClientIp } from './security/clientIp.js';
+import { apiRateLimit } from './security/rateLimit.js';
+import { WorkerRegistry } from './worker/registry.js';
+import { JobQueue } from './worker/jobQueue.js';
+import { internalWorkersRouter } from './routes/internalWorkers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -32,7 +37,12 @@ dotenv.config();
 
 const app = express();
 const server = createServer(app);
-const wss = new WebSocketServer({ server });
+const WS_MAX_PAYLOAD = Number(process.env.WS_MAX_PAYLOAD || 256 * 1024);
+const WS_IDLE_MS = Number(process.env.WS_IDLE_MS || 120_000);
+const WS_PER_USER_MAX = Number(process.env.WS_PER_USER_MAX || 5);
+
+export const workerRegistry = new WorkerRegistry();
+export const workerJobQueue = new JobQueue();
 
 // Correlation id for HTTP (and echoed to clients) — use in `req.log` child loggers
 app.use((req, res, next) => {
@@ -130,6 +140,29 @@ function isDevLanUiOrigin(origin) {
     return false;
   }
 }
+
+function isOriginAllowed(origin) {
+  if (!origin) {
+    return true;
+  }
+  if (ALLOWED_ORIGINS.includes(origin)) {
+    return true;
+  }
+  return isDevLanUiOrigin(origin);
+}
+
+const wss = new WebSocketServer({
+  server,
+  maxPayload: WS_MAX_PAYLOAD,
+  verifyClient(info, done) {
+    const origin = info.origin || info.req?.headers?.origin;
+    if (origin && !isOriginAllowed(origin)) {
+      done(false, 403, 'Origin not allowed');
+      return;
+    }
+    done(true);
+  },
+});
 
 /**
  * CSP connect-src: API/WebSocket must match allowed page origins (no global ws:/wss:).
@@ -247,77 +280,44 @@ app.use(express.static(publicRoot));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-// Rate limiting applies only to API requests (everything after static)
-const requestCounts = new Map();
-const RATE_LIMIT_WINDOW = 60000; // 1 minute
-const MAX_REQUESTS_PER_WINDOW = 100;
-
-app.use((req, res, next) => {
-  const clientId = req.ip || 'unknown';
-  const now = Date.now();
-
-  if (!requestCounts.has(clientId)) {
-    requestCounts.set(clientId, []);
-  }
-
-  const requests = requestCounts.get(clientId);
-  const recentRequests = requests.filter((timestamp) => now - timestamp < RATE_LIMIT_WINDOW);
-
-  if (recentRequests.length >= MAX_REQUESTS_PER_WINDOW) {
-    return res.status(429).json({
-      success: false,
-      error: 'Too many requests. Please try again later.',
-      retryAfter: Math.ceil(RATE_LIMIT_WINDOW / 1000),
-    });
-  }
-
-  recentRequests.push(now);
-  requestCounts.set(clientId, recentRequests);
-
-  // Clean up old entries periodically
-  if (Math.random() < 0.01) {
-    for (const [id, timestamps] of requestCounts.entries()) {
-      const recent = timestamps.filter((ts) => now - ts < RATE_LIMIT_WINDOW);
-      if (recent.length === 0) {
-        requestCounts.delete(id);
-      } else {
-        requestCounts.set(id, recent);
-      }
-    }
-  }
-
+// Attach client IP (TRUST_PROXY-aware) then rate-limit API traffic only
+app.use((req, _res, next) => {
+  req.clientIp = getClientIp(req);
   next();
+});
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api') && !req.originalUrl?.startsWith('/api')) {
+    return next();
+  }
+  return apiRateLimit(req, res, next);
 });
 
 // Initialize test manager
-const testManager = new TestManager();
+const testManager = new TestManager({
+  workerRegistry,
+  workerJobQueue,
+});
 
-// WebSocket connection handler
-// SECURITY: Require a valid JWT passed as ?token=<jwt> in the upgrade URL.
-// Unauthenticated connections are rejected immediately — this prevents anyone
-// who can reach the port from subscribing to live test output (which may
-// contain credentials passed via customEnv).
+// WebSocket: one-time ticket (?ticket=) — never put JWTs in the upgrade URL
 wss.on('connection', (ws, req) => {
   void (async () => {
     try {
-      const upgradeUrl = new URL(req.url, 'http://localhost');
-      const token = upgradeUrl.searchParams.get('token');
-      const payload = token ? verifyToken(token) : null;
+      const upgradeUrl = new URL(req.url || '/', 'http://localhost');
+      // Redact ticket from any accidental log of req.url
+      const ticket = upgradeUrl.searchParams.get('ticket');
+      const consumed = ticket ? consumeWsTicket(ticket) : null;
 
-      if (!payload) {
-        wsWarn('handshake_rejected', { reason: 'missing_or_invalid_token' });
-        ws.close(1008, 'Unauthorized: valid JWT required');
+      if (!consumed) {
+        wsWarn('handshake_rejected', { reason: 'missing_or_invalid_ticket' });
+        ws.close(1008, 'Unauthorized: valid ticket required');
         return;
       }
 
-      // Verify tokenVersion against the store — rejects stale tokens
-      // issued before the user's role/permissions/limits were updated.
-      const freshUser = await findById(payload.id);
-      if (!freshUser || (freshUser.tokenVersion ?? 1) !== (payload.tokenVersion ?? 1)) {
+      const freshUser = await findById(consumed.userId);
+      if (!freshUser || (freshUser.tokenVersion ?? 1) !== consumed.tokenVersion) {
         wsWarn('handshake_rejected', {
           reason: 'session_stale_or_unknown_user',
-          username: payload.username,
-          userId: payload.id,
+          userId: consumed.userId,
         });
         ws.close(1008, 'Session expired. Please log in again.');
         return;
@@ -326,8 +326,8 @@ wss.on('connection', (ws, req) => {
       if (freshUser.banned && freshUser.role !== 'admin') {
         wsWarn('handshake_rejected', {
           reason: 'account_banned',
-          username: payload.username,
-          userId: payload.id,
+          username: freshUser.username,
+          userId: freshUser.id,
         });
         ws.close(1008, 'Account suspended');
         return;
@@ -335,17 +335,37 @@ wss.on('connection', (ws, req) => {
       if ((await getGlobalLoginBan()) && freshUser.role !== 'admin') {
         wsWarn('handshake_rejected', {
           reason: 'global_login_ban',
-          username: payload.username,
-          userId: payload.id,
+          username: freshUser.username,
+          userId: freshUser.id,
         });
         ws.close(1008, 'Logins suspended');
         return;
       }
 
+      let userConnCount = 0;
+      for (const client of wss.clients) {
+        if (
+          client !== ws &&
+          client.readyState === 1 &&
+          String(client.user?.id) === String(freshUser.id)
+        ) {
+          userConnCount += 1;
+        }
+      }
+      if (userConnCount >= WS_PER_USER_MAX) {
+        wsWarn('handshake_rejected', {
+          reason: 'per_user_connection_cap',
+          userId: freshUser.id,
+          cap: WS_PER_USER_MAX,
+        });
+        ws.close(1008, 'Too many WebSocket connections');
+        return;
+      }
+
       ws.user = freshUser;
       ws.traceId = randomUUID();
+      ws.isAlive = true;
 
-      // Send current test status
       ws.send(
         JSON.stringify({
           type: 'status',
@@ -353,12 +373,18 @@ wss.on('connection', (ws, req) => {
         })
       );
 
-      // Handle messages from client
+      ws.on('pong', () => {
+        ws.isAlive = true;
+      });
+
       ws.on('message', (message) => {
+        ws.isAlive = true;
         try {
           const data = JSON.parse(message);
           if (data.type === 'subscribe') {
             testManager.addSubscriber(ws);
+          } else if (data.type === 'ping') {
+            ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
           }
         } catch (error) {
           wsWarn('client_message_invalid_json', {
@@ -397,8 +423,32 @@ wss.on('connection', (ws, req) => {
   })();
 });
 
+const wsHeartbeat = setInterval(
+  () => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        try {
+          ws.terminate();
+        } catch {
+          /* ignore */
+        }
+        continue;
+      }
+      ws.isAlive = false;
+      try {
+        ws.ping();
+      } catch {
+        /* ignore */
+      }
+    }
+  },
+  Math.min(WS_IDLE_MS, 30_000)
+);
+wsHeartbeat.unref?.();
+
 // API routes — auth is enforced per-route inside apiRouter
-app.use('/api', apiRouter(testManager, wss));
+app.use('/api/internal/workers', internalWorkersRouter(workerRegistry, workerJobQueue));
+app.use('/api', apiRouter(testManager, wss, { workerRegistry }));
 
 // Login page
 app.get('/login', (req, res) => {
@@ -452,9 +502,34 @@ async function start() {
         appVersion: process.env.APP_VERSION || null,
         k6Version: k6.version,
         k6Source: k6.source,
+        executionMode: process.env.EXECUTION_MODE || 'local',
       },
       'server_listen'
     );
+    try {
+      const users = await getAllUsers();
+      const emptyModes = users.filter(
+        (u) =>
+          u.role !== 'admin' &&
+          u.role !== 'tech-lead' &&
+          (!u.permissions?.modes || u.permissions.modes.length === 0)
+      );
+      if (emptyModes.length > 0) {
+        logger.warn(
+          {
+            event: 'users_empty_modes',
+            count: emptyModes.length,
+            usernames: emptyModes.slice(0, 10).map((u) => u.username),
+          },
+          'Non-privileged users with empty modes cannot start tests — assign scenario/curl modes'
+        );
+      }
+    } catch (err) {
+      logger.warn(
+        { event: 'users_empty_modes_check_failed', err },
+        'users_empty_modes_check_failed'
+      );
+    }
   });
 }
 

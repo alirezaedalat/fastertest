@@ -1,5 +1,5 @@
 /**
- * WebSocket JWT handshake integration tests
+ * WebSocket ticket handshake integration tests
  * @module tests/integration/wsAuth
  */
 
@@ -76,18 +76,23 @@ describe('WebSocket auth integration', () => {
     await ctx.close();
   });
 
-  it('rejects connection without token', async () => {
+  it('rejects connection without ticket', async () => {
     const result = await connectWsUntilClose(ctx.wsBase);
     assert.equal(result.code, 1008);
     assert.match(result.reason, /unauthorized/i);
   });
 
-  it('rejects invalid JWT', async () => {
+  it('rejects JWT in query (tickets only)', async () => {
     const result = await connectWsUntilClose(`${ctx.wsBase}?token=not.a.valid.jwt`);
     assert.equal(result.code, 1008);
   });
 
-  it('accepts valid JWT and sends initial status', async () => {
+  it('rejects invalid ticket', async () => {
+    const result = await connectWsUntilClose(`${ctx.wsBase}?ticket=deadbeef`);
+    assert.equal(result.code, 1008);
+  });
+
+  it('issues ticket via API and accepts WebSocket', async () => {
     const user = await ctx.createUser(`ws-user-${Date.now()}`, 'ValidPass123!', 'developer');
     const token = ctx.signToken({
       id: user.id,
@@ -96,25 +101,37 @@ describe('WebSocket auth integration', () => {
       tokenVersion: user.tokenVersion,
     });
 
-    const conn = await connectWsOpen(`${ctx.wsBase}?token=${encodeURIComponent(token)}`);
-    assert.ok(conn.messages.some((m) => m.type === 'status'));
+    const ticketRes = await fetch(`${ctx.baseUrl}/auth/ws-ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(ticketRes.status, 200);
+    const ticketBody = await ticketRes.json();
+    assert.ok(ticketBody.data.ticket);
+
+    const conn = await connectWsOpen(
+      `${ctx.wsBase}?ticket=${encodeURIComponent(ticketBody.data.ticket)}`
+    );
+    await waitFor(() => conn.messages.some((m) => m.type === 'status'));
     conn.ws.close();
   });
 
-  it('rejects stale token after tokenVersion bump', async () => {
+  it('rejects reused ticket', async () => {
+    const user = await ctx.createUser(`ws-once-${Date.now()}`, 'ValidPass123!', 'developer');
+    const ticket = ctx.issueTicket(user);
+    const first = await connectWsOpen(`${ctx.wsBase}?ticket=${encodeURIComponent(ticket)}`);
+    first.ws.close();
+    const second = await connectWsUntilClose(`${ctx.wsBase}?ticket=${encodeURIComponent(ticket)}`);
+    assert.equal(second.code, 1008);
+  });
+
+  it('rejects stale ticket after tokenVersion bump', async () => {
     const user = await ctx.createUser(`ws-stale-${Date.now()}`, 'ValidPass123!', 'developer');
-    const staleToken = ctx.signToken({
-      id: user.id,
-      username: user.username,
-      role: user.role,
-      tokenVersion: user.tokenVersion,
-    });
+    const ticket = ctx.issueTicket(user);
     const { bumpTokenVersion } = await import(`../../server/userStore.js?ws=${Date.now()}`);
     await bumpTokenVersion(user.id);
 
-    const result = await connectWsUntilClose(
-      `${ctx.wsBase}?token=${encodeURIComponent(staleToken)}`
-    );
+    const result = await connectWsUntilClose(`${ctx.wsBase}?ticket=${encodeURIComponent(ticket)}`);
     assert.equal(result.code, 1008);
     assert.match(result.reason, /session expired/i);
   });
@@ -127,8 +144,9 @@ describe('WebSocket auth integration', () => {
       role: user.role,
       tokenVersion: user.tokenVersion,
     });
+    const ticket = ctx.issueTicket(user);
 
-    const conn = await connectWsOpen(`${ctx.wsBase}?token=${encodeURIComponent(token)}`);
+    const conn = await connectWsOpen(`${ctx.wsBase}?ticket=${encodeURIComponent(ticket)}`);
     conn.ws.send(JSON.stringify({ type: 'subscribe' }));
 
     await fetch(`${ctx.baseUrl}/tests/start`, {

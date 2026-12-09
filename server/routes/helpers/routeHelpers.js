@@ -107,15 +107,27 @@ export const APP_BASE_URL = (
   process.env.APP_BASE_URL || `http://localhost:${process.env.UI_PORT || 3001}`
 ).replace(/\/$/, '');
 
+export const CONTROL_ROLES = ['admin', 'tech-lead'];
+
+export function isPrivilegedRole(role) {
+  return CONTROL_ROLES.includes(role);
+}
+
+/**
+ * Fail-closed modes: empty modes deny for non-privileged users.
+ */
 export function requireMode(mode) {
   return (req, res, next) => {
     const { role, permissions } = req.user;
-    if (role === 'admin' || role === 'tech-lead') {
+    if (isPrivilegedRole(role)) {
       return next();
     }
     const allowed = permissions?.modes;
     if (!allowed || allowed.length === 0) {
-      return next();
+      return res.status(403).json({
+        success: false,
+        error: `Access denied: your account has no modes configured (need "${mode}")`,
+      });
     }
     if (allowed.includes(mode)) {
       return next();
@@ -125,6 +137,39 @@ export function requireMode(mode) {
       error: `Access denied: your account does not have permission to use ${mode} tests`,
     });
   };
+}
+
+/**
+ * Fail-closed teams: empty teams → only unteamed scenarios; non-empty → must match.
+ * Admins bypass. Tech-lead also bypasses for operational flexibility.
+ * @param {{ role: string, permissions?: { teams?: string[] } }} user
+ * @param {{ team?: string|null }} scenario
+ * @returns {string|null} error message or null if allowed
+ */
+export function checkTeamAccess(user, scenario) {
+  if (isPrivilegedRole(user.role)) {
+    return null;
+  }
+  const allowedTeams = user.permissions?.teams || [];
+  if (scenario.team) {
+    if (allowedTeams.length === 0 || !allowedTeams.includes(scenario.team)) {
+      return 'You do not have access to this test';
+    }
+    return null;
+  }
+  // Unteamed scenario: only users with empty teams (scoped to unteamed) may run
+  if (allowedTeams.length > 0) {
+    return 'You do not have access to this test';
+  }
+  return null;
+}
+
+/** Starter or admin/tech-lead may stop/pause/resume/update-load. */
+export function canControlRun(user, status) {
+  if (isPrivilegedRole(user.role)) {
+    return true;
+  }
+  return status?.startedBy != null && String(status.startedBy) === String(user.id);
 }
 
 export function safeError(error, fallback = 'An error occurred') {

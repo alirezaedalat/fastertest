@@ -94,7 +94,10 @@ describe('userStore', () => {
       const all = getAllUsers();
       assert.equal(all.length, 1);
       assert.equal('password' in all[0], false);
-      assert.deepEqual(all[0].permissions, { teams: [], modes: [] });
+      assert.deepEqual(all[0].permissions, {
+        teams: ['api'],
+        modes: ['scenario', 'curl'],
+      });
 
       const byId = findById(created.id);
       assert.ok(byId);

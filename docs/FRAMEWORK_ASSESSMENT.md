@@ -30,7 +30,7 @@ For current setup and commands see [README.md](../README.md). For a feature chec
 | **Protocol scenarios**  | WebSocket/gRPC/browser **helpers** exist; no runnable `test:websocket` etc. yet |
 | **Distributed load**    | Single-machine k6; `k6 cloud` script optional, not wired to UI                  |
 | **Observability stack** | InfluxDB/Grafana helpers + npm scripts; no bundled Docker Compose               |
-| **CI**                  | No pipeline in repo (run `npm test` locally or add your own)                    |
+| **CI**                  | GitHub Actions: lint, unit/integration tests, k6 smoke, UI build (`.github/workflows/ci.yml`) |
 | **Frontend**            | `app.js` still large; production uses Vite bundle (`npm run build:ui`)          |
 | **Scale-out**           | JSON file stores + in-memory rate limits = one Node process per VM              |
 
@@ -53,7 +53,7 @@ For current setup and commands see [README.md](../README.md). For a feature chec
 
 1. Add k6 scenarios you actually need (or import via UI cURL).
 2. Keep [README.md](../README.md) scenario table updated when scripts change.
-3. Add CI in your GitLab project (`npm test`, `npm run lint`, `npm run format:check`).
+3. CI already runs on GitHub (`npm test`, lint, k6 smoke); mirror the same jobs on GitLab if needed.
 4. Add optional Docker Compose only if the team runs Influx/Grafana locally.
 
 ---

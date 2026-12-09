@@ -382,7 +382,8 @@ Full UI walkthrough: [UI_PANEL.md](./UI_PANEL.md).
 | Manage users / invites / audit clear | `admin`                                    |
 | Delete history entry                 | Owner, or `admin` / `tech-lead`            |
 
-Empty `teams` or `modes` on a user means **unrestricted** for that dimension — set them explicitly
+Empty `modes` on a non-admin user **denies** all test modes; empty `teams` allows **only unteamed**
+scenarios. Assign modes (`scenario` / `curl`) and teams explicitly
 in shared environments.
 
 ---
@@ -505,7 +506,7 @@ Base path: `/api`. Most routes need `Authorization: Bearer <jwt>`.
 | History | `GET /history`, `GET /results/:id`, delete/clear                            |
 | Admin   | `/admin/users`, invites, audit, bans                                        |
 
-WebSocket: connect with a valid JWT query param (see [docs/API.md](./docs/API.md)), then send
+WebSocket: `POST /api/auth/ws-ticket` then connect with `?ticket=` (see [docs/API.md](./docs/API.md)), then send
 `{ "type": "subscribe" }` for live events (`status`, `metrics`, `output`, `test-complete`, …).
 
 Full reference: **[docs/API.md](./docs/API.md)**.
@@ -571,7 +572,7 @@ More UI troubleshooting: [UI_PANEL.md](./UI_PANEL.md).
 | Topic                      | Current behavior                                    |
 | -------------------------- | --------------------------------------------------- |
 | Concurrency                | **One** active k6 execution per instance            |
-| Distributed load           | No remote workers / multi-region agents             |
+| Distributed load           | Optional workers (`EXECUTION_MODE` + `npm run worker`; see [docs/DISTRIBUTED.md](./docs/DISTRIBUTED.md)) |
 | Pause / resume             | Segmented restart — not true in-process pause       |
 | History                    | File-backed, capped (~50); not stored in MySQL      |
 | Paused sessions            | In-memory only — lost on process restart            |
@@ -601,6 +602,7 @@ More UI troubleshooting: [UI_PANEL.md](./UI_PANEL.md).
 | ---------------------------------------------------------- | ----------------------------- |
 | [UI_PANEL.md](./UI_PANEL.md)                               | Full dashboard guide          |
 | [docs/API.md](./docs/API.md)                               | REST + WebSocket reference    |
+| [docs/DISTRIBUTED.md](./docs/DISTRIBUTED.md)               | Worker agents / VU split      |
 | [docs/BEST_PRACTICES.md](./docs/BEST_PRACTICES.md)         | FasterTest + k6 practices     |
 | [docs/LEGAL.md](./docs/LEGAL.md)                           | Licensing / k6 redistribution |
 | [docs/TRADEMARKS.md](./docs/TRADEMARKS.md)                 | Trademark checklist           |

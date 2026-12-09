@@ -51,14 +51,14 @@ Authorization: Bearer <jwt>
 X-Api-Token: <jwt>
 ```
 
-REST endpoints do **not** accept `?token=` query parameters. WebSocket upgrades require
-`?token=<jwt>` on the connection URL (see [WebSocket](#websocket)).
+REST endpoints do **not** accept `?token=` query parameters. WebSocket upgrades require a
+short-lived `?ticket=` from `POST /api/auth/ws-ticket` (see [WebSocket](#websocket)).
 
 ### Login flow
 
 1. `POST /api/auth/login` with username/password → receive `{ token, user }`.
 2. Store the token client-side (browser uses `localStorage`).
-3. Send the token on every API request and WebSocket upgrade.
+3. Send the JWT on every REST request; mint a WS ticket before connecting the socket.
 4. On `401` or WebSocket close code `1008`, redirect to `/login`.
 
 ### Lockout
@@ -146,6 +146,14 @@ curl -sf http://127.0.0.1:3001/api/health
   }
 }
 ```
+
+---
+
+### `POST /api/auth/ws-ticket`
+
+**Auth:** JWT
+
+Issues a one-time WebSocket ticket (`expiresInSec` ≈ 60). Use as `?ticket=` on the WS URL.
 
 ---
 
@@ -529,9 +537,11 @@ Sets new password and consumes token.
 
 ## WebSocket
 
-**URL:** `ws://<host>:<UI_PORT>?token=<jwt>`
+1. `POST /api/auth/ws-ticket` with `Authorization: Bearer <jwt>` → `{ ticket, expiresInSec }`
+2. Connect: `ws://<host>:<UI_PORT>?ticket=<one-time-ticket>`
 
-Unauthenticated upgrades are rejected with close code **1008**.
+Tickets are single-use (~60s TTL). JWTs must **not** appear in the upgrade URL. Unauthenticated or
+invalid tickets close with code **1008**. Origin is checked against `ALLOWED_ORIGINS`.
 
 ### Client → server
 

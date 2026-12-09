@@ -5,6 +5,7 @@
  */
 
 import { TEST_LIMITS, ENVIRONMENTS } from '../../utils/constants.js';
+import { validateCustomEnv } from '../security/customEnvPolicy.js';
 
 /** Same cap as validateTestId (URL param) — scenario slugs and cURL-generated names */
 const MAX_TEST_ID_LENGTH = 100;
@@ -99,64 +100,12 @@ export function validateStartTest(req, res, next) {
       }
     }
 
-    // Validate customEnv if provided
     if (options.customEnv) {
-      if (typeof options.customEnv !== 'object' || Array.isArray(options.customEnv)) {
-        return res.status(400).json({
-          success: false,
-          error: 'customEnv must be a plain object',
-        });
+      const envCheck = validateCustomEnv(options.customEnv);
+      if (!envCheck.ok) {
+        return res.status(400).json({ success: false, error: envCheck.error });
       }
-
-      // SECURITY: Use an allowlist pattern — only safe env var names are permitted.
-      // A blocklist is always incomplete; allowlist prevents LD_PRELOAD, NODE_OPTIONS,
-      // DYLD_INSERT_LIBRARIES, and similar dangerous overrides.
-      const SAFE_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
-      const BLOCKED_PREFIXES = ['LD_', 'DYLD_', 'NODE_', 'PYTHON', 'RUBY', 'PERL', 'PHP'];
-      const BLOCKED_EXACT = [
-        'PATH',
-        'HOME',
-        'USER',
-        'SHELL',
-        'IFS',
-        'CDPATH',
-        // Proxy vars — would redirect k6 traffic through attacker-controlled proxy
-        'HTTP_PROXY',
-        'HTTPS_PROXY',
-        'ALL_PROXY',
-        'NO_PROXY',
-        'http_proxy',
-        'https_proxy',
-        'all_proxy',
-        'no_proxy',
-      ];
-      const BLOCKED_PROXY_PREFIXES = ['PROXY', 'CURL_', 'GIT_', 'NPM_', 'PIP_'];
-
-      for (const key of Object.keys(options.customEnv)) {
-        if (!SAFE_KEY_PATTERN.test(key)) {
-          return res.status(400).json({
-            success: false,
-            error: `customEnv key "${key}" is invalid. Keys must start with an uppercase letter and contain only A-Z, 0-9, and underscores (max 64 chars).`,
-          });
-        }
-        if (
-          BLOCKED_EXACT.includes(key) ||
-          BLOCKED_PREFIXES.some((p) => key.startsWith(p)) ||
-          BLOCKED_PROXY_PREFIXES.some((p) => key.startsWith(p))
-        ) {
-          return res.status(400).json({
-            success: false,
-            error: `customEnv key "${key}" is not allowed.`,
-          });
-        }
-        const val = options.customEnv[key];
-        if (typeof val !== 'string' && typeof val !== 'number') {
-          return res.status(400).json({
-            success: false,
-            error: `customEnv value for "${key}" must be a string or number.`,
-          });
-        }
-      }
+      req.body.options.customEnv = envCheck.normalized;
     }
   }
 

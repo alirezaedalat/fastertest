@@ -4,7 +4,7 @@
  * @module testManager
  */
 
-import { spawn } from 'child_process';
+import { EventEmitter } from 'events';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -27,6 +27,10 @@ import {
   getReportRetentionConfig,
 } from './reportRetention.js';
 import { logger } from '../utils/logger.js';
+import { spawnK6 } from './executor/localK6Executor.js';
+import { buildMinimalSpawnEnv } from './security/customEnvPolicy.js';
+import { redactSecrets } from './security/outputRedact.js';
+import { DistributedExecutor } from './executor/distributedExecutor.js';
 
 export const TEAMS = ['api', 'backend', 'frontend', 'platform', 'qa'];
 
@@ -36,16 +40,6 @@ const PROJECT_ROOT = join(__dirname, '..');
 
 function getReportsDir() {
   return process.env.B2B_TEST_REPORTS_DIR || join(PROJECT_ROOT, 'reports');
-}
-
-/** Spawn k6 (or `K6_BIN` — supports a Node `.mjs` fake for tests). */
-function spawnK6(k6Args, spawnEnv) {
-  const k6Bin = process.env.K6_BIN || 'k6';
-  const nodeScript = k6Bin.endsWith('.mjs') || k6Bin.endsWith('.js');
-  if (nodeScript) {
-    return spawn(process.execPath, [k6Bin, ...k6Args], { cwd: PROJECT_ROOT, env: spawnEnv });
-  }
-  return spawn(k6Bin, k6Args, { cwd: PROJECT_ROOT, env: spawnEnv });
 }
 
 /**
@@ -69,6 +63,27 @@ const TEST_SCENARIOS = {
     defaultVUs: 5,
     defaultDuration: '30s',
     steps: [{ method: 'GET', url: '/get', label: 'Sample GET' }],
+  },
+  'sample-http-post': {
+    name: 'Sample: HTTP POST JSON',
+    file: 'sample-http-post.js',
+    description: 'Demo POST JSON against httpbingo.org (or BASE_URL)',
+    team: 'api',
+    defaultVUs: 5,
+    defaultDuration: '30s',
+    steps: [{ method: 'POST', url: '/post', label: 'Sample POST' }],
+  },
+  'sample-http-chain': {
+    name: 'Sample: HTTP chain',
+    file: 'sample-http-chain.js',
+    description: 'Demo GET then POST chain against httpbingo.org (or BASE_URL)',
+    team: 'api',
+    defaultVUs: 3,
+    defaultDuration: '30s',
+    steps: [
+      { method: 'GET', url: '/get', label: 'Chain GET' },
+      { method: 'POST', url: '/post', label: 'Chain POST' },
+    ],
   },
 };
 
@@ -107,7 +122,10 @@ function saveHistoryToDisk(history) {
 const PAUSED_RESUME_EXCLUSIVE_MS = 5 * 60 * 1000;
 
 export class TestManager {
-  constructor() {
+  /**
+   * @param {{ workerRegistry?: import('./worker/registry.js').WorkerRegistry, workerJobQueue?: import('./worker/jobQueue.js').JobQueue }} [opts]
+   */
+  constructor(opts = {}) {
     this.currentTest = null;
     this.testHistory = loadHistoryFromDisk();
     this.subscribers = new Set();
@@ -118,6 +136,15 @@ export class TestManager {
     this._loadUpdateDeferred = null; // Promise settle for POST /tests/update-load
     this.resumeSession = null; // Paused-for-resume state (in-memory only)
     this.preparingUser = null; // { id, username } — user who clicked "New Test"
+    this.workerRegistry = opts.workerRegistry || null;
+    this.workerJobQueue = opts.workerJobQueue || null;
+    this.distributedExecutor =
+      this.workerRegistry && this.workerJobQueue
+        ? new DistributedExecutor({
+            registry: this.workerRegistry,
+            jobQueue: this.workerJobQueue,
+          })
+        : null;
     this.status = {
       running: false,
       testId: null,
@@ -132,6 +159,25 @@ export class TestManager {
     };
     this._scanScenariosDir();
     this.runReportMaintenance();
+  }
+
+  _executionMode() {
+    return (process.env.EXECUTION_MODE || 'local').toLowerCase();
+  }
+
+  _shouldUseDistributed() {
+    const mode = this._executionMode();
+    if (mode === 'local' || !this.distributedExecutor || !this.workerRegistry) {
+      return false;
+    }
+    const healthy = this.workerRegistry.listHealthy?.() || this.workerRegistry.list?.() || [];
+    if (mode === 'distributed') {
+      return true;
+    }
+    if (mode === 'auto') {
+      return Array.isArray(healthy) && healthy.length > 0;
+    }
+    return false;
   }
 
   /**
@@ -560,14 +606,18 @@ export class TestManager {
     const summaryPath = join(reportsDir, `${outputBase}-summary.json`);
     k6Args.push('--out', `json=${ndjsonPath}`, '--summary-export', summaryPath, testFile);
 
-    const spawnEnv = {
-      ...process.env,
-      NODE_ENV: 'production',
-    };
-    if (options.customEnv && typeof options.customEnv === 'object') {
-      for (const [key, value] of Object.entries(options.customEnv)) {
-        spawnEnv[key] = String(value);
-      }
+    const spawnEnv = buildMinimalSpawnEnv(
+      options.customEnv && typeof options.customEnv === 'object' ? options.customEnv : {}
+    );
+    // Ensure scenario env knobs used by sample scripts are present
+    if (options.environment) {
+      spawnEnv.ENV = String(options.environment);
+    }
+    if (vus != null) {
+      spawnEnv.VUS = String(vus);
+    }
+    if (duration) {
+      spawnEnv.DURATION = String(duration);
     }
 
     this.manuallyStopped = false;
@@ -636,7 +686,52 @@ export class TestManager {
       progressInterval: null,
     };
 
-    const k6Process = spawnK6(k6Args, spawnEnv);
+    let k6Process;
+    if (this._shouldUseDistributed()) {
+      const shim = new EventEmitter();
+      shim.stdout = new EventEmitter();
+      shim.stderr = new EventEmitter();
+      shim.killed = false;
+      shim.pid = null;
+      const runId = logicalTestId;
+      shim.kill = () => {
+        shim.killed = true;
+        try {
+          this.distributedExecutor.stop(runId);
+        } catch {
+          /* ignore */
+        }
+        shim.emit('close', null, 'SIGTERM');
+      };
+      const onStdout = (data) => shim.stdout.emit('data', Buffer.from(String(data)));
+      const onStderr = (data) => shim.stderr.emit('data', Buffer.from(String(data)));
+      const exitCodes = new Map();
+      const onExit = (data, meta) => {
+        exitCodes.set(meta.jobId, data?.code ?? 0);
+        const run = this.distributedExecutor.activeRuns.get(runId);
+        if (!run || exitCodes.size >= run.jobIds.length) {
+          this.distributedExecutor.off('stdout', onStdout);
+          this.distributedExecutor.off('stderr', onStderr);
+          this.distributedExecutor.off('exit', onExit);
+          const code = [...exitCodes.values()].find((c) => c !== 0) ?? 0;
+          shim.emit('close', code, null);
+        }
+      };
+      this.distributedExecutor.on('stdout', onStdout);
+      this.distributedExecutor.on('stderr', onStderr);
+      this.distributedExecutor.on('exit', onExit);
+      this.distributedExecutor.start({
+        runId,
+        totalVus: Number(vus) || 1,
+        k6Args,
+        spawnEnv,
+        cwd: PROJECT_ROOT,
+      });
+      this.currentTest.distributedRunId = runId;
+      k6Process = shim;
+    } else {
+      k6Process = spawnK6(k6Args, spawnEnv);
+    }
 
     this.currentTest.process = k6Process;
 
@@ -657,7 +752,7 @@ export class TestManager {
 
     // Handle stdout
     k6Process.stdout.on('data', (data) => {
-      const output = data.toString();
+      const output = redactSecrets(data.toString());
       const outputEntry = {
         timestamp: new Date().toISOString(),
         type: 'stdout',
@@ -676,7 +771,7 @@ export class TestManager {
 
     // Handle stderr
     k6Process.stderr.on('data', (data) => {
-      const output = data.toString();
+      const output = redactSecrets(data.toString());
       const outputEntry = {
         timestamp: new Date().toISOString(),
         type: 'stderr',
@@ -2002,7 +2097,7 @@ export class TestManager {
       throw new Error(`Test "${testName}" already exists. Please choose a different name.`);
     }
 
-    const team = options.team && TEAMS.includes(options.team) ? options.team : '';
+    const team = options.team && TEAMS.includes(options.team) ? options.team : 'api';
     const displayName = `cURL: ${testName}`;
     const description = `Load test for ${request.method} ${request.url}`;
 
@@ -2101,7 +2196,7 @@ export class TestManager {
       throw new Error(`Test "${testName}" already exists. Please choose a different name.`);
     }
 
-    const team = options.team && TEAMS.includes(options.team) ? options.team : '';
+    const team = options.team && TEAMS.includes(options.team) ? options.team : 'api';
     const displayName = `Chain: ${testName}`;
     const description = `Multi-step scenario (${steps.length} step${steps.length !== 1 ? 's' : ''})`;
 

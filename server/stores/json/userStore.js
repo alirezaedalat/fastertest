@@ -89,7 +89,8 @@ export function findById(id) {
   return withDefaults(omitPassword(fresh));
 }
 
-const DEFAULT_PERMISSIONS = { teams: [], modes: [] };
+/** Non-admin defaults: explicit modes; api team so sample scenarios work. Empty modes = deny. */
+const DEFAULT_PERMISSIONS = { teams: ['api'], modes: ['scenario', 'curl'] };
 const DEFAULT_LIMITS = { enabled: false, maxVus: 50, maxDurationMinutes: 30 };
 
 export async function createUser(

@@ -14,8 +14,13 @@ This is engineering guidance, not a guarantee of production readiness.
    prepare lock and avoid stealing paused sessions.
 4. **Prefer MySQL** for shared installs — JSON files are fine for solo demos.
 5. **Protect secrets** — Put tokens in allowlisted custom env vars; never paste production secrets
-   into scenario files committed to git.
-6. **Read the live feed carefully** — Authenticated users share live output; do not print secrets in
+   into scenario files committed to git. Prefer host firewall / NetworkPolicy egress controls —
+   SSRF policy blocks private URLs on cURL import, but k6 scripts can still hardcode targets.
+6. **Trust proxy carefully** — Only set `TRUST_PROXY=1` behind a real reverse proxy; otherwise
+   clients can spoof `X-Forwarded-For` for rate limits and audit IPs.
+7. **Modes & teams** — Empty modes deny non-admin users; empty teams only see unteamed scenarios.
+   Assign `scenario`/`curl` modes and teams explicitly.
+8. **Read the live feed carefully** — Authenticated users share live output; do not print secrets in
    `console.log` inside scripts.
 
 See [UI_PANEL.md](../UI_PANEL.md) for pause/resume, cURL import, and admin flows.

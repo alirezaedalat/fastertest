@@ -1753,20 +1753,63 @@ const app = Vue.createApp({
       }
     },
 
-    // WebSocket
-    initializeWebSocket() {
+    // WebSocket — uses a short-lived one-time ticket (never put JWT in the URL)
+    async initializeWebSocket() {
+      if (typeof window.connectFasterTestWebSocket === 'function') {
+        this._wsReconnectDelay = this._wsReconnectDelay || 1000;
+        const vm = this;
+        await window.connectFasterTestWebSocket({
+          getToken: () => localStorage.getItem('authToken') || '',
+          onMessage: (message) => vm.handleWebSocketMessage(message),
+          setSocket: (ws) => {
+            vm.ws = ws;
+          },
+          getReconnectDelay: () => vm._wsReconnectDelay,
+          setReconnectDelay: (ms) => {
+            vm._wsReconnectDelay = ms;
+          },
+        });
+        return;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const token = localStorage.getItem('authToken') || '';
-      // Token is sent as a query param for the HTTP upgrade request (only option
-      // the WS spec allows for auth at connection time in browsers).
-      const wsUrl = `${protocol}//${window.location.host}?token=${encodeURIComponent(token)}`;
+      if (!token) {
+        return;
+      }
+      this._wsReconnectDelay = this._wsReconnectDelay || 1000;
 
+      let ticket;
+      try {
+        const res = await fetch('/api/auth/ws-ticket', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        });
+        if (res.status === 401 || res.status === 403) {
+          localStorage.removeItem('authToken');
+          localStorage.removeItem('authUser');
+          location.replace('/login');
+          return;
+        }
+        const body = await res.json();
+        ticket = body?.data?.ticket;
+        if (!ticket) {
+          throw new Error(body?.error || 'No ticket');
+        }
+      } catch (err) {
+        console.error('WebSocket ticket failed:', err);
+        const delay = this._wsReconnectDelay;
+        this._wsReconnectDelay = Math.min(delay * 2, 30000);
+        setTimeout(() => this.initializeWebSocket(), delay);
+        return;
+      }
+
+      const wsUrl = `${protocol}//${window.location.host}?ticket=${encodeURIComponent(ticket)}`;
       this.ws = new WebSocket(wsUrl);
-      this._wsReconnectDelay = this._wsReconnectDelay || 1000; // start at 1 s
 
       this.ws.onopen = () => {
         console.log('WebSocket connected');
-        this._wsReconnectDelay = 1000; // reset backoff on successful connect
+        this._wsReconnectDelay = 1000;
         this.ws.send(JSON.stringify({ type: 'subscribe' }));
       };
 
@@ -1784,15 +1827,12 @@ const app = Vue.createApp({
       };
 
       this.ws.onclose = (event) => {
-        // Code 1008 = server kicked this session (admin updated the user).
-        // Clear credentials and go to login immediately — no reconnect.
         if (event.code === 1008) {
           localStorage.removeItem('authToken');
           localStorage.removeItem('authUser');
           location.replace('/login');
           return;
         }
-        // Exponential backoff: 1 s → 2 s → 4 s → … capped at 30 s
         const delay = this._wsReconnectDelay;
         this._wsReconnectDelay = Math.min(delay * 2, 30000);
         console.log(`WebSocket disconnected, reconnecting in ${delay / 1000}s…`);

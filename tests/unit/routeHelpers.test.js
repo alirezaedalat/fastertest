@@ -10,6 +10,9 @@ import {
   safeError,
   checkLimits,
   createPausedExclusiveHelpers,
+  checkTeamAccess,
+  canControlRun,
+  requireMode,
 } from '../../server/routes/helpers/routeHelpers.js';
 
 describe('routeHelpers', () => {
@@ -58,6 +61,45 @@ describe('routeHelpers', () => {
       const msg = pausedExclusiveBlockMessage({ role: 'developer' }, status);
       assert.ok(msg);
       assert.equal(pausedExclusiveBlockMessage({ role: 'admin' }, status), null);
+    });
+  });
+
+  describe('checkTeamAccess / canControlRun / requireMode', () => {
+    it('fail-closes empty teams to unteamed scenarios only', () => {
+      const user = { role: 'developer', permissions: { teams: [] } };
+      assert.equal(checkTeamAccess(user, { team: null }), null);
+      assert.match(checkTeamAccess(user, { team: 'api' }), /do not have access/);
+      const apiUser = { role: 'developer', permissions: { teams: ['api'] } };
+      assert.equal(checkTeamAccess(apiUser, { team: 'api' }), null);
+      assert.match(checkTeamAccess(apiUser, { team: '' }), /do not have access/);
+    });
+
+    it('allows starter or privileged roles to control runs', () => {
+      const status = { startedBy: 'u1' };
+      assert.equal(canControlRun({ role: 'developer', id: 'u1' }, status), true);
+      assert.equal(canControlRun({ role: 'developer', id: 'u2' }, status), false);
+      assert.equal(canControlRun({ role: 'admin', id: 'u2' }, status), true);
+    });
+
+    it('requireMode denies empty modes for non-privileged users', () => {
+      const mw = requireMode('scenario');
+      let status = null;
+      mw(
+        { user: { role: 'developer', permissions: { modes: [] } } },
+        {
+          status(code) {
+            status = code;
+            return this;
+          },
+          json() {
+            return this;
+          },
+        },
+        () => {
+          status = 200;
+        }
+      );
+      assert.equal(status, 403);
     });
   });
 });

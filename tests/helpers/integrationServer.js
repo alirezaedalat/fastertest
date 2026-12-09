@@ -27,6 +27,7 @@ export const FAKE_K6_PATH = join(__dirname, '../fixtures/fake-k6.mjs');
  *   reportsDir: string,
  *   createUser: Function,
  *   signToken: Function,
+ *   issueTicket: Function,
  *   close: () => Promise<void>,
  * }>}
  */
@@ -39,16 +40,25 @@ export async function createIntegrationServer() {
   process.env.APP_BASE_URL = 'http://localhost:3001';
   process.env.K6_BIN = FAKE_K6_PATH;
   process.env.FAKE_K6_DELAY_MS = '50';
+  process.env.EXECUTION_MODE = 'local';
+  process.env.STORAGE_BACKEND = 'json';
+  delete process.env.TRUST_PROXY;
 
   const stamp = Date.now();
   const { apiRouter } = await import(`../../server/routes/api.js?int=${stamp}`);
   const { TestManager } = await import(`../../server/testManager.js?int=${stamp}`);
   const { createUser } = await import(`../../server/userStore.js?int=${stamp}`);
-  const { signToken, verifyToken } = await import(`../../server/middleware/auth.js?int=${stamp}`);
+  const { signToken } = await import(`../../server/middleware/auth.js?int=${stamp}`);
   const { findById } = await import(`../../server/userStore.js?int2=${stamp}`);
   const { getGlobalLoginBan } = await import(`../../server/accessControlStore.js?int=${stamp}`);
+  // Must share the same module instance as apiRouter's static import (no query stamp)
+  const { issueWsTicket, consumeWsTicket } = await import('../../server/security/wsTicketStore.js');
+  const { WorkerRegistry } = await import(`../../server/worker/registry.js?int=${stamp}`);
+  const { JobQueue } = await import(`../../server/worker/jobQueue.js?int=${stamp}`);
 
-  const testManager = new TestManager();
+  const workerRegistry = new WorkerRegistry();
+  const workerJobQueue = new JobQueue();
+  const testManager = new TestManager({ workerRegistry, workerJobQueue });
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use((req, _res, next) => {
@@ -57,20 +67,20 @@ export async function createIntegrationServer() {
   });
 
   const server = createServer(app);
-  const wss = new WebSocketServer({ server });
+  const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
 
   wss.on('connection', (ws, req) => {
     void (async () => {
       try {
         const upgradeUrl = new URL(req.url, 'http://localhost');
-        const token = upgradeUrl.searchParams.get('token');
-        const payload = token ? verifyToken(token) : null;
-        if (!payload) {
-          ws.close(1008, 'Unauthorized: valid JWT required');
+        const ticket = upgradeUrl.searchParams.get('ticket');
+        const consumed = ticket ? consumeWsTicket(ticket) : null;
+        if (!consumed) {
+          ws.close(1008, 'Unauthorized: valid ticket required');
           return;
         }
-        const freshUser = await findById(payload.id);
-        if (!freshUser || (freshUser.tokenVersion ?? 1) !== (payload.tokenVersion ?? 1)) {
+        const freshUser = await findById(consumed.userId);
+        if (!freshUser || (freshUser.tokenVersion ?? 1) !== consumed.tokenVersion) {
           ws.close(1008, 'Session expired. Please log in again.');
           return;
         }
@@ -102,7 +112,7 @@ export async function createIntegrationServer() {
     })();
   });
 
-  app.use('/api', apiRouter(testManager, wss));
+  app.use('/api', apiRouter(testManager, wss, { workerRegistry }));
 
   await new Promise((resolve) => {
     server.listen(0, '127.0.0.1', resolve);
@@ -121,6 +131,7 @@ export async function createIntegrationServer() {
     reportsDir,
     createUser,
     signToken,
+    issueTicket: (user) => issueWsTicket(user),
     async close() {
       await new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
