@@ -52,4 +52,24 @@ export const BUILTIN_SCENARIOS = {
     mode: 'scenario',
     steps: [{ method: 'WS', url: 'wss://ws.postman-echo.com/raw', label: 'WS echo' }],
   },
+  'sample-grpc-health': {
+    name: 'Sample: gRPC health',
+    file: 'sample-grpc-health.js',
+    description:
+      'gRPC Health Check (default 127.0.0.1:50051). Set GRPC_ADDR; lab localhost needs TARGET_ALLOW_PRIVATE=1 only if you also set URL-like envs.',
+    team: 'api',
+    defaultVUs: 2,
+    defaultDuration: '20s',
+    steps: [{ method: 'GRPC', url: 'grpc.health.v1.Health/Check', label: 'Health' }],
+  },
+  'sample-browser-title': {
+    name: 'Sample: Browser title',
+    file: 'sample-browser-title.js',
+    description:
+      'k6 browser (Chromium) title check against httpbingo.org — needs browser-capable k6 on the host',
+    team: 'api',
+    defaultVUs: 1,
+    defaultDuration: '30s',
+    steps: [{ method: 'BROWSER', url: '/', label: 'Open home' }],
+  },
 };

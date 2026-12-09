@@ -25,9 +25,9 @@ For setup see [README.md](../README.md). For workers see [DISTRIBUTED.md](./DIST
 
 | Gap                     | Notes                                                                              |
 | ----------------------- | ---------------------------------------------------------------------------------- |
-| **Protocol scenarios**  | WebSocket sample shipped; gRPC/browser still via custom scripts / cURL import      |
-| **Control-plane HA**    | One API process; job queue is file-backed but not a multi-primary cluster          |
-| **Frontend size**       | `app.js` still large; production uses Vite bundle (`npm run build:ui`)             |
+| **Protocol scenarios**  | HTTP + WS + gRPC + browser samples shipped (host must have capable k6)             |
+| **Control-plane HA**    | Single-writer lock + file-backed jobs; not a multi-primary cluster                 |
+| **Frontend size**       | Dashboard split into modules; production Vite bundle (`npm run build:ui`)          |
 | **Observability stack** | InfluxDB/Grafana helpers exist; not a full bundled APM stack                       |
 
 ---

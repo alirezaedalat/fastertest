@@ -28,6 +28,7 @@ import { apiRateLimit } from './security/rateLimit.js';
 import { WorkerRegistry } from './worker/registry.js';
 import { JobQueue } from './worker/jobQueue.js';
 import { internalWorkersRouter } from './routes/internalWorkers.js';
+import { acquireControlPlaneLock, releaseControlPlaneLock } from './instanceLock.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -472,6 +473,21 @@ app.get('/', (req, res) => {
 
 // Start server after storage is ready (MySQL migrate, or JSON no-op)
 async function start() {
+  const lock = acquireControlPlaneLock();
+  if (!lock.ok) {
+    logger.fatal(
+      { event: 'instance_lock_failed', holderPid: lock.holderPid, err: lock.error },
+      'instance_lock_failed'
+    );
+    process.exit(1);
+  }
+  if (lock.skipped) {
+    logger.warn(
+      { event: 'instance_lock_skipped', hint: 'ALLOW_MULTI_INSTANCE=1' },
+      'instance_lock_skipped'
+    );
+  }
+
   try {
     const storage = await initStorage();
     logger.info(
@@ -486,6 +502,7 @@ async function start() {
     );
   } catch (err) {
     logger.fatal({ event: 'storage_init_failed', err }, 'storage_init_failed');
+    releaseControlPlaneLock();
     process.exit(1);
   }
 
@@ -605,6 +622,7 @@ async function gracefulShutdown(signal) {
   }
 
   clearTimeout(forceTimer);
+  releaseControlPlaneLock();
   logger.info({ event: 'shutdown_complete', signal }, 'shutdown_complete');
   process.exit(0);
 }

@@ -7,16 +7,7 @@
 import { EventEmitter } from 'events';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import {
-  existsSync,
-  readFileSync,
-  mkdirSync,
-  readdirSync,
-  statSync,
-  openSync,
-  readSync,
-  closeSync,
-} from 'fs';
+import { existsSync, readFileSync, mkdirSync, statSync, openSync, readSync, closeSync } from 'fs';
 import { TEST_LIMITS } from '../utils/constants.js';
 import { wsRoutine, wsWarn } from '../utils/wsLog.js';
 import {
@@ -33,6 +24,17 @@ import { DistributedExecutor } from './executor/distributedExecutor.js';
 import { loadHistoryFromDisk, saveHistoryToDisk } from './historyStore.js';
 import { loadResumeSession, saveResumeSession, clearResumeSession } from './resumeSessionStore.js';
 import { BUILTIN_SCENARIOS } from './scenarios/builtins.js';
+import {
+  buildStringExpr,
+  generateK6ChainScript as generateK6ChainScriptPure,
+  generateK6Script as generateK6ScriptPure,
+} from './scenarios/k6ScriptGenerator.js';
+import {
+  deleteScenario,
+  registerScenario,
+  scanScenariosDir,
+  writeNewScenarioFile,
+} from './scenarios/scenarioRegistry.js';
 import {
   aggregateMetrics as aggregateNdjsonMetrics,
   calculatePercentile as calculateNdjsonPercentile,
@@ -154,57 +156,7 @@ export class TestManager {
    * @meta comment block embedded in each generated file.
    */
   _scanScenariosDir() {
-    const testsDir = join(PROJECT_ROOT, 'tests', 'scenarios');
-    if (!existsSync(testsDir)) {
-      return;
-    }
-
-    let files;
-    try {
-      files = readdirSync(testsDir).filter((f) => f.endsWith('.js'));
-    } catch {
-      return;
-    }
-
-    for (const file of files) {
-      const testId = file.replace(/\.js$/, '');
-      if (TEST_SCENARIOS[testId]) {
-        continue;
-      } // already registered
-
-      try {
-        const src = readFileSync(join(testsDir, file), 'utf8');
-        // Parse embedded @meta block: // @key: value
-        const meta = {};
-        for (const line of src.split('\n').slice(0, 20)) {
-          const m = line.match(/^\s*\*?\s*@(\w+):\s*(.+)/);
-          if (m) {
-            meta[m[1].trim()] = m[2].trim();
-          }
-        }
-        const metaMode = String(meta.mode || '')
-          .replace(/['"]/g, '')
-          .trim()
-          .toLowerCase();
-        const inferredMode =
-          metaMode || (/curl|chain/i.test(String(meta.name || '')) ? 'curl' : 'scenario');
-        TEST_SCENARIOS[testId] = {
-          name: meta.name || testId,
-          file,
-          description: meta.description || '',
-          team: meta.team || '',
-          mode: inferredMode === 'curl' ? 'curl' : 'scenario',
-          defaultVUs: parseInt(meta.vus || '10', 10),
-          defaultDuration: meta.duration || '5m',
-        };
-        logger.info(
-          { event: 'scenario_registered', testId, team: meta.team || 'none' },
-          'scenario_registered'
-        );
-      } catch {
-        // skip unreadable files
-      }
-    }
+    scanScenariosDir(TEST_SCENARIOS, join(PROJECT_ROOT, 'tests', 'scenarios'), logger);
   }
 
   /**
@@ -1626,32 +1578,12 @@ export class TestManager {
    * Create a k6 test from cURL command
    */
   async createCurlTest(testName, request, options = {}) {
-    const { writeFile } = await import('fs/promises');
     const testsDir = join(PROJECT_ROOT, 'tests', 'scenarios');
-
-    // Sanitize testName to prevent path traversal
-    const safeName = testName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    if (safeName !== testName) {
-      throw new Error('Test name may only contain letters, numbers, hyphens, and underscores.');
-    }
-
-    // Ensure tests directory exists
-    if (!existsSync(testsDir)) {
-      mkdirSync(testsDir, { recursive: true });
-    }
-
-    const testFile = join(testsDir, `${testName}.js`);
-
-    // Check if test already exists
-    if (existsSync(testFile)) {
-      throw new Error(`Test "${testName}" already exists. Please choose a different name.`);
-    }
 
     const team = options.team && TEAMS.includes(options.team) ? options.team : 'api';
     const displayName = `cURL: ${testName}`;
     const description = `Load test for ${request.method} ${request.url}`;
 
-    // Generate k6 test script
     const testScript = this.generateK6Script(testName, request, {
       team,
       name: displayName,
@@ -1660,11 +1592,9 @@ export class TestManager {
       duration: options.duration || '5m',
     });
 
-    // Write test file
-    await writeFile(testFile, testScript, 'utf8');
+    const testFile = await writeNewScenarioFile(testsDir, testName, testScript);
 
-    // Register the new test in TEST_SCENARIOS
-    TEST_SCENARIOS[testName] = {
+    registerScenario(TEST_SCENARIOS, testName, {
       name: displayName,
       file: `${testName}.js`,
       description,
@@ -1672,7 +1602,7 @@ export class TestManager {
       mode: 'curl',
       defaultVUs: options.vus || 10,
       defaultDuration: options.duration || '5m',
-    };
+    });
 
     logger.info({ event: 'curl_test_created', testName }, 'curl_test_created');
 
@@ -1687,34 +1617,10 @@ export class TestManager {
    * Delete a test scenario
    */
   async deleteTest(testId) {
-    const { unlink } = await import('fs/promises');
-
-    // Check if test exists
-    const test = TEST_SCENARIOS[testId];
-    if (!test) {
-      throw new Error(`Test "${testId}" not found`);
-    }
-
-    // Get test file path
     const testsDir = join(PROJECT_ROOT, 'tests', 'scenarios');
-    const testFile = join(testsDir, test.file);
+    const { testFile } = await deleteScenario(TEST_SCENARIOS, testsDir, testId);
 
-    // Check if file exists
-    if (!existsSync(testFile)) {
-      throw new Error(`Test file not found: ${test.file}`);
-    }
-
-    // Delete the test file
-    try {
-      await unlink(testFile);
-      logger.info({ event: 'test_file_deleted', testFile }, 'test_file_deleted');
-    } catch (error) {
-      throw new Error(`Failed to delete test file: ${error.message}`);
-    }
-
-    // Remove from TEST_SCENARIOS
-    delete TEST_SCENARIOS[testId];
-
+    logger.info({ event: 'test_file_deleted', testFile }, 'test_file_deleted');
     logger.info({ event: 'test_deleted', testId }, 'test_deleted');
 
     return {
@@ -1727,24 +1633,7 @@ export class TestManager {
    * Create a multi-step chained test from cURL steps
    */
   async createCurlChainTest(testName, steps, options = {}) {
-    const { writeFile } = await import('fs/promises');
     const testsDir = join(PROJECT_ROOT, 'tests', 'scenarios');
-
-    // Sanitize testName to prevent path traversal
-    const safeName = testName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    if (safeName !== testName) {
-      throw new Error('Test name may only contain letters, numbers, hyphens, and underscores.');
-    }
-
-    if (!existsSync(testsDir)) {
-      mkdirSync(testsDir, { recursive: true });
-    }
-
-    const testFile = join(testsDir, `${testName}.js`);
-
-    if (existsSync(testFile)) {
-      throw new Error(`Test "${testName}" already exists. Please choose a different name.`);
-    }
 
     const team = options.team && TEAMS.includes(options.team) ? options.team : 'api';
     const displayName = `Chain: ${testName}`;
@@ -1759,9 +1648,9 @@ export class TestManager {
       debugLog: Boolean(options.debugLog),
     });
 
-    await writeFile(testFile, testScript, 'utf8');
+    const testFile = await writeNewScenarioFile(testsDir, testName, testScript);
 
-    TEST_SCENARIOS[testName] = {
+    registerScenario(TEST_SCENARIOS, testName, {
       name: displayName,
       file: `${testName}.js`,
       description,
@@ -1770,7 +1659,7 @@ export class TestManager {
       steps: steps.map((s) => ({ method: s.method, url: s.url, label: s.label || '' })),
       defaultVUs: options.vus || 10,
       defaultDuration: options.duration || '5m',
-    };
+    });
 
     logger.info(
       { event: 'curl_chain_created', testName, stepCount: steps.length },
@@ -1784,298 +1673,15 @@ export class TestManager {
     };
   }
 
-  /**
-   * Build a JS string expression that handles {{varName}} placeholders.
-   * Returns a template literal if placeholders exist, otherwise a JSON string literal.
-   * Backticks and ${…} sequences are escaped so they cannot break out of the template.
-   */
   _buildStringExpr(str) {
-    if (!str || !str.includes('{{')) {
-      return JSON.stringify(str);
-    }
-    // Escape backticks and existing ${ so they render literally inside the template
-    const escaped = str.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
-    // Replace {{word}} / {{ word }} placeholders with ${vars['word']} references
-    const template = escaped.replace(/\{\{\s*(\w+)\s*\}\}/g, `\${vars['$1']}`);
-    return `\`${template}\``;
+    return buildStringExpr(str);
   }
 
-  /**
-   * Generate a k6 script for multi-step (chained) requests.
-   * SECURITY: All user-controlled values are serialised with JSON.stringify before
-   * being embedded in generated JavaScript.  No raw string interpolation is used
-   * for tag names, check keys, or any other executable code paths.
-   */
   generateK6ChainScript(testName, steps, meta = {}) {
-    // Safe label: strip */ sequences that could close the comment block, then JSON-encode.
-    const safeLabel = (raw) => JSON.stringify(String(raw || '').replace(/\*\//g, '*\\/'));
-
-    const stepBlocks = steps
-      .map((step, i) => {
-        const n = i + 1;
-        const labelRaw = step.label || `Step ${n}`;
-        const labelJson = safeLabel(labelRaw); // e.g. "Login"
-        const checkKey = safeLabel(`${labelRaw} status 2xx`); // e.g. "Login status 2xx"
-
-        const urlExpr = this._buildStringExpr(step.url);
-
-        // Headers — keys and values JSON-serialised
-        const headers = step.headers || {};
-        const headerEntries = Object.entries(headers);
-        let headersExpr;
-        if (headerEntries.length === 0) {
-          headersExpr = '{}';
-        } else {
-          const lines = headerEntries.map(
-            ([k, v]) => `      ${JSON.stringify(k)}: ${this._buildStringExpr(v)}`
-          );
-          headersExpr = `{\n${lines.join(',\n')}\n    }`;
-        }
-
-        // Body
-        let bodyExpr = 'null';
-        if (step.body) {
-          bodyExpr = this._buildStringExpr(step.body);
-        }
-
-        // HTTP call — tag name is JSON.stringify'd, never single-quote-interpolated
-        const method = (step.method || 'GET').toUpperCase();
-        let callLine;
-        switch (method) {
-          case 'GET':
-            callLine = `  const res${n} = http.get(${urlExpr}, { headers: ${headersExpr}, tags: { name: ${labelJson} } });`;
-            break;
-          case 'DELETE':
-            callLine = `  const res${n} = http.del(${urlExpr}, ${bodyExpr}, { headers: ${headersExpr}, tags: { name: ${labelJson} } });`;
-            break;
-          default:
-            callLine = `  const res${n} = http.${method.toLowerCase()}(${urlExpr}, ${bodyExpr}, { headers: ${headersExpr}, tags: { name: ${labelJson} } });`;
-        }
-
-        // Check — key is a computed property so any string is safe
-        const checkLine = `  check(res${n}, { [${checkKey}]: (r) => r.status >= 200 && r.status < 400 });`;
-
-        // Variable extraction — varName/varPath already JSON-encoded by JSON.stringify
-        let extractLine = '';
-        if (step.extractVars && step.varName && step.varPath) {
-          extractLine = `\n  vars[${JSON.stringify(step.varName)}] = res${n}.json(${JSON.stringify(step.varPath)});`;
-        }
-
-        // Debug logging — VU 1 / first iteration only (negligible load impact)
-        let debugLine = '';
-        if (meta.debugLog) {
-          const stepTag = JSON.stringify(`Step ${n}: ${labelRaw}`);
-          const methodJson = JSON.stringify(method);
-          debugLine = `
-  if (__VU === 1 && __ITER === 0) {
-    console.log('[debug] ' + ${stepTag} + ' REQ ' + ${methodJson} + ' ' + ${urlExpr});
-    if (${bodyExpr} != null) {
-      console.log('[debug] ' + ${stepTag} + ' request body=' + String(${bodyExpr}).slice(0, 2000));
-    }
-    console.log('[debug] ' + ${stepTag} + ' RES status=' + res${n}.status + ' body=' + String(res${n}.body || '').slice(0, 2000));
-  }`;
-        }
-
-        // Comment uses the raw label but with */ stripped (not executable)
-        const commentLabel = labelRaw.replace(/\*\//g, '*\\/');
-        return `\n  // Step ${n}: ${commentLabel}\n${callLine}\n${checkLine}${extractLine}${debugLine}`;
-      })
-      .join('\n');
-
-    // Safe values for the generated file's comment block (not executable code)
-    const commentName = String(meta.name || `Chain: ${testName}`).replace(/\*\//g, '*\\/');
-    const commentDesc = String(meta.description || '').replace(/\*\//g, '*\\/');
-    const stepList = steps
-      .map((s, i) => `${i + 1}. ${String(s.label || `Step ${i + 1}`).replace(/\*\//g, '*\\/')}`)
-      .join(', ');
-
-    return `/**
- * Generated k6 multi-step load test
- * Steps: ${stepList}
- * @name: ${JSON.stringify(commentName)}
- * @description: ${JSON.stringify(commentDesc)}
- * @team: ${JSON.stringify(meta.team || '')}
- * @mode: "curl"
- * @vus: ${meta.vus || 10}
- * @duration: ${JSON.stringify(meta.duration || '5m')}
- */
-
-import http from 'k6/http';
-import { check, sleep } from 'k6';
-import { Counter, Rate, Trend } from 'k6/metrics';
-
-const requestCounter = new Counter('custom_requests');
-const errorRate = new Rate('custom_errors');
-const requestDuration = new Trend('custom_request_duration');
-
-export const options = {
-  vus: __ENV.VUS ? parseInt(__ENV.VUS, 10) : 10,
-  duration: __ENV.DURATION || '5m',
-  thresholds: {
-    http_req_duration: ['p(95)<2000', 'p(99)<5000'],
-    http_req_failed: ['rate<0.05'],
-    'custom_errors': ['rate<0.1'],
-  },
-  tags: {
-    test_name: ${JSON.stringify(testName)},
-    source: 'curl_chain_import',
-  },
-};
-
-export default function () {
-  const startTime = new Date().getTime();
-
-  // Shared variable store — populated by extraction steps and used by subsequent steps
-  const vars = {};
-${stepBlocks}
-
-  const duration = new Date().getTime() - startTime;
-  requestCounter.add(1);
-  requestDuration.add(duration);
-
-  sleep(1);
-}
-
-export function handleSummary(data) {
-  return {
-    stdout: JSON.stringify(data, null, 2),
-  };
-}
-`;
+    return generateK6ChainScriptPure(testName, steps, meta);
   }
 
-  /**
-   * Generate k6 test script from request data.
-   * SECURITY: ALL user-controlled values (url, method, headers, body) are serialised
-   * into a single JSON CONFIG constant.  No raw user string is ever interpolated
-   * directly into generated JavaScript code.
-   */
   generateK6Script(testName, request, meta = {}) {
-    const { url, method, headers, body } = request;
-
-    // Parse body safely — preserve the original value structure for the script
-    let parsedBody = null;
-    if (body) {
-      try {
-        parsedBody = JSON.parse(body);
-      } catch {
-        parsedBody = body; // treat as a raw string payload
-      }
-    }
-
-    // Serialize ALL user-controlled request data as a single JSON literal.
-    // This is the only place user data enters the generated script, and it is
-    // always fully JSON-encoded — injection is structurally impossible.
-    const configJson = JSON.stringify(
-      {
-        url: url || '',
-        method: (method || 'GET').toUpperCase(),
-        headers: headers || {},
-        body: parsedBody,
-      },
-      null,
-      2
-    );
-
-    // Safe values for the file's comment block (strip comment-closing sequence)
-    const commentName = String(meta.name || `cURL: ${testName}`).replace(/\*\//g, '*\\/');
-    const commentDesc = String(meta.description || '').replace(/\*\//g, '*\\/');
-
-    return `/**
- * Generated k6 load test
- * @name: ${JSON.stringify(commentName)}
- * @description: ${JSON.stringify(commentDesc)}
- * @team: ${JSON.stringify(meta.team || '')}
- * @mode: "curl"
- * @vus: ${meta.vus || 10}
- * @duration: ${JSON.stringify(meta.duration || '5m')}
- */
-
-import http from 'k6/http';
-import { check, sleep } from 'k6';
-import { Counter, Rate, Trend } from 'k6/metrics';
-
-const requestCounter = new Counter('custom_requests');
-const errorRate = new Rate('custom_errors');
-const requestDuration = new Trend('custom_request_duration');
-
-export const options = {
-  vus: __ENV.VUS ? parseInt(__ENV.VUS, 10) : 10,
-  duration: __ENV.DURATION || '5m',
-  thresholds: {
-    http_req_duration: ['p(95)<2000', 'p(99)<5000'],
-    http_req_failed: ['rate<0.05'],
-    'custom_errors': ['rate<0.1'],
-  },
-  tags: {
-    test_name: ${JSON.stringify(testName)},
-    source: 'curl_import',
-  },
-};
-
-// All request data is serialised as JSON at generation time.
-// No user-supplied strings are ever interpolated directly into JavaScript code.
-const CONFIG = ${configJson};
-
-export default function () {
-  const startTime = new Date().getTime();
-
-  const params = {
-    headers: CONFIG.headers,
-    tags: { name: CONFIG.url },
-  };
-
-  // Stringify object bodies; pass string/null bodies as-is
-  const payload = (CONFIG.body !== null && CONFIG.body !== undefined)
-    ? (typeof CONFIG.body === 'object' ? JSON.stringify(CONFIG.body) : String(CONFIG.body))
-    : null;
-
-  let response;
-  switch (CONFIG.method) {
-    case 'GET':
-      response = http.get(CONFIG.url, params);
-      break;
-    case 'POST':
-      response = http.post(CONFIG.url, payload, params);
-      break;
-    case 'PUT':
-      response = http.put(CONFIG.url, payload, params);
-      break;
-    case 'PATCH':
-      response = http.patch(CONFIG.url, payload, params);
-      break;
-    case 'DELETE':
-      response = http.del(CONFIG.url, payload, params);
-      break;
-    default:
-      response = http.get(CONFIG.url, params);
-  }
-
-  const duration = new Date().getTime() - startTime;
-  requestCounter.add(1);
-  requestDuration.add(duration);
-
-  const checkResult = check(response, {
-    'status is 2xx or 3xx': (r) => r.status >= 200 && r.status < 400,
-    'response has body': (r) => r.body && r.body.length > 0,
-    'response time < 5000ms': (r) => r.timings.duration < 5000,
-  });
-
-  if (!checkResult) {
-    errorRate.add(1);
-    console.error(\`Request failed: \${response.status} \${response.url}\`);
-  } else {
-    errorRate.add(0);
-  }
-
-  sleep(1);
-}
-
-export function handleSummary(data) {
-  return {
-    stdout: JSON.stringify(data, null, 2),
-  };
-}
-`;
+    return generateK6ScriptPure(testName, request, meta);
   }
 }

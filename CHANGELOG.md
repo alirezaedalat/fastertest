@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
+### Added
+
+- Large UI modularization: `ftAdmin` / `ftHistory` / `ftCharts` / `ftChartInstances` (~2.4k lines out of `app.js`)
+- Scenario generators + registry modules; TestManager further slimmed (~1.7k lines)
+- Sample **gRPC health** and **k6 browser** scenarios; npm `test:grpc` / `test:browser` wired
+- Single control-plane **instance lock** (`data/control-plane.lock`; override with `ALLOW_MULTI_INSTANCE=1`)
+
+### Changed
+
+- Docs/assessment updated for modular UI and protocol samples
+
 ## [1.1.1] - 2026-12-09
 
 ### Added

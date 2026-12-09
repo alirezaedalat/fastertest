@@ -1,6 +1,6 @@
 {
   "name": "fastertest",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "FasterTest — open-source k6 load and stress testing platform with a secure web UI",
   "type": "module",
   "main": "server/index.js",
@@ -15,8 +15,8 @@
     "test:chain": "k6 run --env ENV=staging --vus 3 --duration 1m tests/scenarios/sample-http-chain.js",
     "test:headers": "k6 run --env ENV=staging --vus 3 --duration 1m tests/scenarios/sample-http-headers.js",
     "test:websocket": "k6 run --env ENV=staging --vus 2 --duration 20s tests/scenarios/sample-ws-echo.js",
-    "test:grpc": "echo 'gRPC scenarios are not bundled; use cURL import or add tests/scenarios/*.js' && exit 1",
-    "test:browser": "echo 'Browser scenarios are not bundled; use cURL import or add tests/scenarios/*.js' && exit 1",
+    "test:grpc": "k6 run --env ENV=staging --vus 2 --duration 20s tests/scenarios/sample-grpc-health.js",
+    "test:browser": "K6_BROWSER_ENABLED=true k6 run --env ENV=staging tests/scenarios/sample-browser-title.js",
     "test:k6-smoke": "k6 run --vus 1 --duration 5s tests/scenarios/sample-http-get.js",
     "test:production": "k6 run --env ENV=production --vus 20 --duration 5m tests/scenarios/sample-http-get.js",
     "test:staging": "k6 run --env ENV=staging --vus 20 --duration 5m tests/scenarios/sample-http-get.js",

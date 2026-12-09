@@ -57,4 +57,5 @@ Set `WORKER_AUTH_TOKEN` (and MySQL passwords / `JWT_SECRET`) in `.env`.
 - Without workers, `distributed` starts fail with a clear error; `auto` falls back to local.
 - Job queue persists to `data/worker-jobs.json` by default (disable with `JOB_QUEUE_PERSIST=0`).
   Pending jobs survive control-plane restarts; in-flight `running` jobs are re-queued as `pending`.
-  This is **not** multi-primary HA — run one control plane.
+- The control plane takes `data/control-plane.lock` so only one UI process owns shared state.
+  Set `ALLOW_MULTI_INSTANCE=1` only if you accept split-brain risk (not recommended).

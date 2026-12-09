@@ -14,6 +14,11 @@ window.extractCurlData = extractCurlData;
 async function startDashboard() {
   await import('./modules/apiClient.esm.js');
   await import('./modules/icon.js');
+  await import('./modules/chartsBootstrap.js');
+  await import('./modules/ftChartInstances.js');
+  await import('./modules/ftAdmin.js');
+  await import('./modules/ftHistory.js');
+  await import('./modules/ftCharts.js');
   await import('./app.js');
 }
 
