@@ -47,13 +47,27 @@ jobs:
       - name: Unit & integration tests
         run: npm test
 
+      # Install pinned k6 from GitHub Releases (apt repo GPG is flaky on ubuntu-latest).
+      # Checksums match Dockerfile / https://github.com/grafana/k6/releases/tag/v1.8.0
       - name: Install k6
+        env:
+          K6_VERSION: '1.8.0'
+          K6_SHA256_AMD64: a16c98a1b02a5f96cf834d0d03ceeaa974ab25874531f2a494a76bc975dc78a7
+          K6_SHA256_ARM64: 90cc61ec7f05a2764485861095cae343ccab64d30100482236b839292cb5828d
         run: |
-          sudo gpg -k
-          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
-          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
-          sudo apt-get update
-          sudo apt-get install -y k6
+          set -eux
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64) k6_arch=amd64; expect_sha="$K6_SHA256_AMD64" ;;
+            aarch64|arm64) k6_arch=arm64; expect_sha="$K6_SHA256_ARM64" ;;
+            *) echo "Unsupported arch: $arch" >&2; exit 1 ;;
+          esac
+          url="https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k6-v${K6_VERSION}-linux-${k6_arch}.tar.gz"
+          curl -fsSL "$url" -o /tmp/k6.tar.gz
+          echo "${expect_sha}  /tmp/k6.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/k6.tar.gz -C /tmp
+          sudo install -m 0755 "/tmp/k6-v${K6_VERSION}-linux-${k6_arch}/k6" /usr/local/bin/k6
+          k6 version
 
       - name: k6 smoke scenario
         run: npm run test:k6-smoke
