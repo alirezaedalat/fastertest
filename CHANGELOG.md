@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-09
+
 ### Fixed
 
 - CI: install k6 from GitHub Releases with SHA256 verify (apt `dl.k6.io` GPG broken on ubuntu-latest)

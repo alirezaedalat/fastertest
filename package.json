@@ -1,6 +1,6 @@
 {
   "name": "fastertest",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "FasterTest — open-source k6 load and stress testing platform with a secure web UI",
   "type": "module",
   "main": "server/index.js",
