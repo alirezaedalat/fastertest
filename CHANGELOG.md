@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - CI: install k6 from GitHub Releases with SHA256 verify (apt `dl.k6.io` GPG broken on ubuntu-latest)
+- CI: bump `actions/checkout` and `actions/setup-node` to v5 (Node 24 runtime; clears Node 20 deprecation)
 
 ## [1.2.0] - 2026-12-09
 
