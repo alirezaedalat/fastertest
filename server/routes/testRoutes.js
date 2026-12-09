@@ -20,6 +20,12 @@ import {
   isPrivilegedRole,
 } from './helpers/routeHelpers.js';
 import { assertTargetUrlAllowed } from '../security/targetPolicy.js';
+import { assertRunBaseUrlAllowed } from '../security/customEnvPolicy.js';
+import { assertScenarioFileTargetsAllowed } from '../security/scenarioTargetScan.js';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
+
+const SCENARIOS_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../tests/scenarios');
 
 /**
  * @param {import('express').Router} router
@@ -111,6 +117,16 @@ export function registerTestRoutes(router, ctx) {
         const limitErr = checkLimits(req.user, options);
         if (limitErr) {
           return res.status(403).json({ success: false, error: limitErr });
+        }
+
+        const baseCheck = assertRunBaseUrlAllowed(options || {});
+        if (!baseCheck.ok) {
+          return res.status(400).json({ success: false, error: baseCheck.error });
+        }
+        const scenarioFile = join(SCENARIOS_DIR, `${testId}.js`);
+        const fileCheck = assertScenarioFileTargetsAllowed(scenarioFile);
+        if (!fileCheck.ok) {
+          return res.status(400).json({ success: false, error: fileCheck.error });
         }
 
         const status = ctx.testManager.getStatus();

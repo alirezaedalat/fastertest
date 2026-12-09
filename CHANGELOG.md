@@ -7,6 +7,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-09
+
+### Added
+
+- SSRF checks on run `BASE_URL` / URL-like `customEnv` and http(s)/ws(s) literals in scenario files
+- File-backed worker job queue (`data/worker-jobs.json`) and pause/resume session persistence
+- Sample scenarios: HTTP headers + WebSocket echo; history/builtins extracted from TestManager
+- NDJSON metrics module (`server/metrics/ndjsonMetrics.js`); chart bootstrap helper
+- Admin **Workers** tab (heartbeat / health / capacity)
+- Refreshed framework assessment for 1.1.x
+
+### Changed
+
+- Target policy allows `ws:` / `wss:` schemes for WebSocket scenarios
+- Admin UI: empty modes shown as denied (fail-closed), not “full access”
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

@@ -1,9 +1,13 @@
 /**
- * Pending distributed k6 jobs (control plane).
+ * Distributed k6 job queue with optional file persistence.
  * @module server/worker/jobQueue
  */
 
 import { EventEmitter } from 'events';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+import { atomicWriteJSON } from '../utils/atomicWrite.js';
 
 /**
  * @typedef {object} WorkerJob
@@ -17,13 +21,85 @@ import { EventEmitter } from 'events';
  * @property {'pending' | 'running' | 'completed' | 'cancelled'} status
  */
 
+function defaultPersistPath() {
+  const root = process.env.B2B_TEST_DATA_DIR
+    ? process.env.B2B_TEST_DATA_DIR
+    : join(dirname(fileURLToPath(import.meta.url)), '../../data');
+  return join(root, 'worker-jobs.json');
+}
+
 export class JobQueue extends EventEmitter {
-  constructor() {
+  /**
+   * @param {{ persistPath?: string|null, persist?: boolean }} [opts]
+   *   persist defaults true unless JOB_QUEUE_PERSIST=0
+   */
+  constructor(opts = {}) {
     super();
     /** @type {Map<string, WorkerJob>} */
     this.jobs = new Map();
     /** @type {string[]} */
     this.pendingOrder = [];
+    const persistEnv = process.env.JOB_QUEUE_PERSIST;
+    this.persistEnabled =
+      opts.persist !== undefined
+        ? Boolean(opts.persist)
+        : persistEnv !== '0' && persistEnv !== 'false';
+    this.persistPath =
+      opts.persistPath === null
+        ? null
+        : opts.persistPath || (this.persistEnabled ? defaultPersistPath() : null);
+    if (this.persistPath) {
+      this._load();
+    }
+  }
+
+  _load() {
+    if (!this.persistPath || !existsSync(this.persistPath)) {
+      return;
+    }
+    try {
+      const raw = JSON.parse(readFileSync(this.persistPath, 'utf8'));
+      const jobs = Array.isArray(raw?.jobs) ? raw.jobs : [];
+      for (const job of jobs) {
+        if (!job?.jobId) {
+          continue;
+        }
+        // Running jobs from a prior process cannot be resumed safely — re-queue as pending
+        if (job.status === 'running') {
+          job.status = 'pending';
+        }
+        this.jobs.set(job.jobId, job);
+        if (job.status === 'pending') {
+          this.pendingOrder.push(job.jobId);
+        }
+      }
+    } catch {
+      /* corrupt — start empty */
+    }
+  }
+
+  _save() {
+    if (!this.persistPath) {
+      return;
+    }
+    try {
+      const dir = dirname(this.persistPath);
+      if (!existsSync(dir)) {
+        mkdirSync(dir, { recursive: true });
+      }
+      // Keep recent terminal jobs only to bound disk use
+      const all = [...this.jobs.values()];
+      const active = all.filter((j) => j.status === 'pending' || j.status === 'running');
+      const done = all
+        .filter((j) => j.status === 'completed' || j.status === 'cancelled')
+        .slice(-200);
+      atomicWriteJSON(this.persistPath, {
+        jobs: [...active, ...done],
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      /* best-effort */
+    }
   }
 
   /**
@@ -38,6 +114,7 @@ export class JobQueue extends EventEmitter {
     if (record.status === 'pending') {
       this.pendingOrder.push(record.jobId);
     }
+    this._save();
     this.emit('enqueued', record);
     return record;
   }
@@ -60,6 +137,7 @@ export class JobQueue extends EventEmitter {
       return null;
     }
     job.status = 'running';
+    this._save();
     this.emit('claimed', job);
     return job;
   }
@@ -91,6 +169,7 @@ export class JobQueue extends EventEmitter {
     this.emit('jobEvent', payload);
     if (type === 'exit') {
       job.status = job.status === 'cancelled' ? 'cancelled' : 'completed';
+      this._save();
       this.emit('jobCompleted', job);
     }
     return true;
@@ -113,6 +192,9 @@ export class JobQueue extends EventEmitter {
         this.emit('cancelled', job);
       }
     }
+    if (n) {
+      this._save();
+    }
     return n;
   }
 
@@ -124,6 +206,7 @@ export class JobQueue extends EventEmitter {
     }
     job.status = 'cancelled';
     this.pendingOrder = this.pendingOrder.filter((id) => id !== jobId);
+    this._save();
     this.emit('cancelled', job);
     return true;
   }

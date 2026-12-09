@@ -169,6 +169,11 @@ const app = Vue.createApp({
       adminSuccess: '',
       showAdminPassword: false,
 
+      // Workers (admin)
+      adminWorkers: [],
+      workersLoading: false,
+      workersError: '',
+
       // Audit Log
       auditLog: [],
       auditLoading: false,
@@ -974,11 +979,45 @@ const app = Vue.createApp({
       if (tab === 'invite') {
         this.loadAdminInvites();
       }
+      if (tab === 'workers') {
+        this.loadAdminWorkers();
+      }
       if (tab === 'audit') {
         this.auditPage = 1;
         this.expandedAuditId = null;
         this.loadAuditLog();
       }
+    },
+
+    async loadAdminWorkers() {
+      this.workersLoading = true;
+      this.workersError = '';
+      try {
+        const res = await apiFetch(`${API_BASE}/admin/workers`);
+        const data = await res.json();
+        if (data.success) {
+          this.adminWorkers = data.data || [];
+        } else {
+          this.workersError = data.error || 'Failed to load workers';
+          this.adminWorkers = [];
+        }
+      } catch {
+        this.workersError = 'Failed to load workers';
+        this.adminWorkers = [];
+      } finally {
+        this.workersLoading = false;
+      }
+    },
+
+    formatWorkerHeartbeat(w) {
+      if (!w?.lastHeartbeatAt) {
+        return '—';
+      }
+      const sec = Math.round((w.ageMs || Date.now() - w.lastHeartbeatAt) / 1000);
+      if (sec < 60) {
+        return `${sec}s ago`;
+      }
+      return `${Math.round(sec / 60)}m ago`;
     },
 
     resetAdminForm() {
@@ -2762,37 +2801,47 @@ const app = Vue.createApp({
       }
     },
 
-    // Replay a saved per-second time-series into the live charts.
+    // Replay a saved per-second time-series into the live charts (delegates to FasterTestCharts when present).
     replayChartSeries(series) {
+      const chartsApi = typeof window !== 'undefined' ? window.FasterTestCharts : null;
+      if (chartsApi?.replayTimeSeries) {
+        chartsApi.replayTimeSeries(chartInstances, series);
+        return;
+      }
       if (!chartInstances.requests || !chartInstances.responseTime) {
         return;
       }
       if (!series || !series.times || series.times.length === 0) {
         return;
       }
-
       const reqChart = chartInstances.requests;
       const rtChart = chartInstances.responseTime;
-
-      // Clear existing data
       reqChart.data.labels = [];
       reqChart.data.datasets[0].data = [];
       rtChart.data.labels = [];
       rtChart.data.datasets[0].data = [];
-
       for (let i = 0; i < series.times.length; i++) {
         reqChart.data.labels.push(series.times[i]);
         reqChart.data.datasets[0].data.push(Number((series.rps[i] || 0).toFixed(2)));
         rtChart.data.labels.push(series.times[i]);
         rtChart.data.datasets[0].data.push(Math.round(series.avgResponseTime[i] || 0));
       }
-
       reqChart.update('none');
       rtChart.update('none');
     },
 
     /** Tear down Chart.js instances only (keeps requestStats / failureDetails intact). */
     destroyChartJsInstances() {
+      const chartsApiDestroy = typeof window !== 'undefined' ? window.FasterTestCharts : null;
+      if (chartsApiDestroy?.destroyChart) {
+        chartsApiDestroy.destroyChart(chartInstances.requests);
+        chartsApiDestroy.destroyChart(chartInstances.responseTime);
+        chartsApiDestroy.destroyChart(chartInstances.distribution);
+        chartInstances.requests = null;
+        chartInstances.responseTime = null;
+        chartInstances.distribution = null;
+        return;
+      }
       if (chartInstances.requests) {
         try {
           if (chartInstances.requests.destroy) {

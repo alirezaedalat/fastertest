@@ -42,6 +42,7 @@ export async function createIntegrationServer() {
   process.env.FAKE_K6_DELAY_MS = '50';
   process.env.EXECUTION_MODE = 'local';
   process.env.STORAGE_BACKEND = 'json';
+  process.env.JOB_QUEUE_PERSIST = '0';
   delete process.env.TRUST_PROXY;
 
   const stamp = Date.now();

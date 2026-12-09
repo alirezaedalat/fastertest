@@ -107,8 +107,8 @@ export function assertTargetUrlAllowed(urlString) {
   } catch {
     return { ok: false, error: 'Invalid target URL' };
   }
-  if (!['http:', 'https:'].includes(url.protocol)) {
-    return { ok: false, error: 'Only http and https targets are allowed' };
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) {
+    return { ok: false, error: 'Only http, https, ws, and wss targets are allowed' };
   }
 
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -150,7 +150,7 @@ export function assertUrlsInTextAllowed(text) {
   if (!text || typeof text !== 'string') {
     return { ok: true };
   }
-  const re = /https?:\/\/[^\s"'\\]+/gi;
+  const re = /(?:https?|wss?):\/\/[^\s"'\\]+/gi;
   const matches = text.match(re) || [];
   for (const raw of matches) {
     const cleaned = raw.replace(/[,;)\]}]+$/, '');

@@ -30,7 +30,12 @@ function workerAuthMiddleware(req, res, next) {
  */
 export function listWorkersHandler(registry) {
   return (_req, res) => {
-    res.json({ workers: registry.list() });
+    const workers = registry.list().map((w) => ({
+      ...w,
+      healthy: Date.now() - (w.lastHeartbeatAt || 0) < 30_000,
+      ageMs: Date.now() - (w.lastHeartbeatAt || 0),
+    }));
+    res.json({ success: true, data: workers });
   };
 }
 

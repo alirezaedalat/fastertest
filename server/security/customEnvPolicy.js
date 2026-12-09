@@ -2,6 +2,21 @@
  * Allowlist policy for k6 customEnv keys and minimal spawn environment.
  */
 
+import { assertTargetUrlAllowed } from './targetPolicy.js';
+
+/** Env keys whose values are treated as target URLs when they look like http(s). */
+const URL_ENV_KEYS = new Set([
+  'BASE_URL',
+  'TARGET_URL',
+  'API_URL',
+  'API_BASE_URL',
+  'ENDPOINT',
+  'HOST_URL',
+  'SERVICE_URL',
+  'WS_URL',
+  'WEBSOCKET_URL',
+]);
+
 const SAFE_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 const BLOCKED_PREFIXES = ['LD_', 'DYLD_', 'NODE_', 'PYTHON', 'RUBY', 'PERL', 'PHP'];
 const BLOCKED_EXACT = new Set([
@@ -96,9 +111,34 @@ export function validateCustomEnv(customEnv) {
         error: `customEnv value for "${key}" exceeds ${MAX_CUSTOM_ENV_VALUE_CHARS} characters`,
       };
     }
+    if (URL_ENV_KEYS.has(key) || /^(https?|wss?):\/\//i.test(str)) {
+      const urlCheck = assertTargetUrlAllowed(str);
+      if (!urlCheck.ok) {
+        return { ok: false, error: `customEnv ${key}: ${urlCheck.error}` };
+      }
+    }
     normalized[key] = str;
   }
   return { ok: true, normalized };
+}
+
+/**
+ * Resolve effective BASE_URL for a run (customEnv overrides process.env) and enforce SSRF policy.
+ * @param {{ customEnv?: Record<string, string> }} [options]
+ * @returns {{ ok: true, baseUrl: string|null } | { ok: false, error: string }}
+ */
+export function assertRunBaseUrlAllowed(options = {}) {
+  const fromCustom = options.customEnv?.BASE_URL;
+  const fromEnv = process.env.BASE_URL;
+  const baseUrl = (fromCustom || fromEnv || '').trim();
+  if (!baseUrl) {
+    return { ok: true, baseUrl: null };
+  }
+  const check = assertTargetUrlAllowed(baseUrl);
+  if (!check.ok) {
+    return { ok: false, error: check.error };
+  }
+  return { ok: true, baseUrl };
 }
 
 /**

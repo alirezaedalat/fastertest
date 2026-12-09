@@ -55,3 +55,6 @@ Set `WORKER_AUTH_TOKEN` (and MySQL passwords / `JWT_SECRET`) in `.env`.
 - Pause / resume / update-load stay **segmented** (stop jobs → new segment), same as local.
 - VU split uses floor + remainder across healthy non-busy workers.
 - Without workers, `distributed` starts fail with a clear error; `auto` falls back to local.
+- Job queue persists to `data/worker-jobs.json` by default (disable with `JOB_QUEUE_PERSIST=0`).
+  Pending jobs survive control-plane restarts; in-flight `running` jobs are re-queued as `pending`.
+  This is **not** multi-primary HA — run one control plane.

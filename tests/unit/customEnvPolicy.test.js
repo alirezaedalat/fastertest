@@ -26,4 +26,8 @@ describe('customEnvPolicy', () => {
     assert.equal(env.JWT_SECRET, undefined);
     assert.equal(env.NODE_ENV, 'production');
   });
+
+  it('rejects private BASE_URL in customEnv', () => {
+    assert.equal(validateCustomEnv({ BASE_URL: 'http://127.0.0.1/' }).ok, false);
+  });
 });
